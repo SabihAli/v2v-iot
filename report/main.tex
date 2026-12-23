@@ -1,0 +1,558 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,decorations.pathmorphing,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\usepackage[numbers,sort&compress]{natbib}
+
+\graphicspath{{../results/}}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parskip}{3pt}
+
+\definecolor{local}{HTML}{D55E00}
+\definecolor{vtov}{HTML}{0072B2}
+\definecolor{oracle}{HTML}{009E73}
+
+\input{stats}   % McNemar p-values and PDRs computed from results/*/runs.csv
+
+\title{\textbf{Vehicle-to-Vehicle (V2V) Collision Avoidance:\\
+A Controlled Simulation Study of When Cooperation Beats Local Sensing}}
+\author{
+  CS-335: Internet of Things \quad--\quad BESE-14A\\[6pt]
+  \begin{tabular}{lll}
+    Tayyab bin Kashif & 454166 \\
+    Sabih Ali & 464809 \\
+    Nauman Chaudhry & 454876
+  \end{tabular}
+}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+On-board sensors cannot see a vehicle hidden behind a building or a truck. We built a decentralised Internet-of-Vehicles collision-avoidance system in which every vehicle runs a \emph{Sense $\rightarrow$ Exchange $\rightarrow$ Predict $\rightarrow$ Act} loop. Each vehicle combines its own line-of-sight-limited sensor with V2V safety messages, predicts time-to-collision (TTC) against every known vehicle, and warns or brakes. Roads, motion and collisions come from the SUMO traffic simulator; sensing, the radio channel, the world model and decision making are written in Python. We compare four information regimes under identical seeds: no assistance, local sensing only, local sensing plus V2V, and perfect information. Across 4{,}740 trials in two scenarios, V2V eliminated collisions at a blind intersection where local sensing collided in 53--87\,\% of trials, and raised warning lead time from 0.5--1.5\,s to 3.9\,s. The benefit survived 80\,\% packet loss, 0.75\,s of latency and broadcast rates down to 2\,Hz. It disappeared once information became older than the vehicle's 1\,s track-validity window. In a sudden-braking platoon, where the hazard is only partly hidden, V2V shortened the braking response by 0.1--0.45\,s but did not change the collision rate.
+\end{abstract}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+
+Driver-assistance and autonomous-driving research has mostly improved the \emph{individual} vehicle: better sensors, better perception, better decisions. Even an excellent sensor, however, cannot observe what is physically hidden. A car approaching a junction lined with buildings, or driving behind a truck, cannot detect the vehicle that will cause the crash until it is too late to stop.
+
+Vehicle-to-vehicle (V2V) communication addresses this by letting vehicles share their state, so that the vehicles together see further than any single one. The Internet-of-Things framing is natural here. Each vehicle is a networked \emph{thing} that senses, communicates and acts, with no central controller.
+
+V2V technology already exists (DSRC/IEEE~802.11p and C-V2X~\cite{kenney2011,ltev2017}), so our contribution is not a new protocol. It is a \textbf{controlled, measurable demonstration} of two things:
+\begin{enumerate}
+  \item \emph{when} network-assisted driving outperforms independently sensing vehicles, and
+  \item \emph{how} imperfect communication (loss, delay, low broadcast rate) erodes that advantage.
+\end{enumerate}
+
+\paragraph{Contributions.}
+\begin{itemize}
+  \item A modular simulation in which every vehicle runs its own Sense--Exchange--Predict--Act loop, with occlusion-aware sensing, a configurable broadcast channel, a world model that tracks age of information, TTC-based prediction and a braking policy with hysteresis (\S\ref{sec:design}).
+  \item An evaluation method built on an \emph{oracle}: the same predictor running on perfect information. It gives an objective definition of encounters, hazard onset and false warnings, so that matched trials compare fairly (\S\ref{sec:method}).
+  \item 4{,}740 trials sweeping visibility, packet loss, latency, broadcast rate, platoon headway and reaction delay, with confidence intervals and paired significance tests (\S\ref{sec:results}).
+\end{itemize}
+
+%=====================================================================
+\section{Background and Related Work}
+%=====================================================================
+
+\paragraph{V2V safety messaging.}
+V2V safety applications rely on periodic broadcast of compact state messages: the SAE~J2735 Basic Safety Message (BSM)~\cite{j2735} in the US and the ETSI Cooperative Awareness Message (CAM)~\cite{etsicam} in Europe. Both are typically sent at 1--10\,Hz and carry position, speed, heading, acceleration and brake status. NHTSA's readiness report~\cite{nhtsa2014} identifies two target applications: Intersection Movement Assist (IMA), which warns of crossing traffic at a blind junction, and Electronic Emergency Brake Light (EEBL), which relays hard braking from vehicles further ahead. Our two scenarios correspond to these two applications. Collective Perception~\cite{etsicpm} extends the idea to sharing \emph{sensed} objects, which we leave as future work.
+
+\paragraph{Simulation.}
+SUMO~\cite{sumo2018} is a widely used open-source microscopic traffic simulator, controllable at run time through the TraCI interface. Full network simulators such as Veins~\cite{veins2011} couple SUMO with OMNeT++ to model the radio stack in detail. Our questions concern information \emph{availability and freshness}, not medium access, so we use a parametric channel model instead. This keeps every trial under a second and makes the effect of each impairment easy to isolate.
+
+\paragraph{Risk metrics.}
+Time-to-collision (TTC)~\cite{hayward1972} is the standard surrogate safety measure. We combine it with predicted minimum separation and the deceleration required to stop before the conflict. To quantify how stale shared information is, we use \emph{age of information} (AoI)~\cite{kaul2012}: the time elapsed since the newest information about a vehicle was generated.
+
+%=====================================================================
+\section{System Design}
+\label{sec:design}
+%=====================================================================
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=8mm, fill=white},
+  stage/.style={box, fill=vtov!8, minimum width=17mm},
+  arr/.style={-{Stealth[length=2.2mm]}, thick},
+]
+  % SUMO
+  \node[box, fill=gray!12, minimum width=27mm, minimum height=24mm] (sumo)
+    {\textbf{SUMO}\\road network\\vehicle motion\\collision detection};
+  % loop
+  \node[box, right=12mm of sumo, minimum width=26mm, minimum height=24mm, fill=gray!5] (loop)
+    {\textbf{Simulation loop}\\(libsumo / TraCI)\\ground-truth\\snapshot every\\50\,ms};
+  % agent stages
+  \node[stage, right=14mm of loop, yshift=8mm] (sense) {Sense\\(occlusion)};
+  \node[stage, right=4mm of sense] (world) {World\\model (AoI)};
+  \node[stage, right=4mm of world] (pred) {Predict\\(TTC)};
+  \node[stage, below=6mm of pred] (act) {Decide\\\& Act};
+  \node[stage, below=6mm of sense, fill=oracle!10] (rx) {V2V inbox};
+  \node[box, below=6mm of world, fill=oracle!10] (tx) {Broadcast};
+  \begin{scope}[on background layer]
+    \node[draw, dashed, rounded corners, fit=(sense)(world)(pred)(act)(rx)(tx), inner sep=3mm,
+          label={[font=\small\bfseries]above:Vehicle agent (one per vehicle)}] (agent) {};
+  \end{scope}
+  % channel
+  \node[box, below=8mm of agent, fill=oracle!15, minimum width=50mm] (chan)
+    {\textbf{V2V channel model}\\range, delay + jitter, loss, NLOS, rate};
+  % metrics
+  \node[box, below=10mm of loop, minimum width=26mm, fill=local!10] (orc)
+    {\textbf{Oracle \& recorder}\\metrics $\rightarrow$ CSV};
+
+  \draw[arr, <->] (sumo) -- node[above,font=\scriptsize]{state} node[below,font=\scriptsize]{speed} (loop);
+  \draw[arr] (loop.east) ++(0,5mm) -- (sense.west);
+  \draw[arr] (sense) -- (world);
+  \draw[arr] (world) -- (pred);
+  \draw[arr] (pred) -- (act);
+  \draw[arr] (rx) -- (world);
+  \draw[arr] (act) -- (tx);
+  \draw[arr] (act.east) -- ++(4mm,0) |- ($(agent.north)+(0,9mm)$) -| (loop.north)
+        node[pos=0.25,above,font=\scriptsize]{speed command (setSpeed)};
+  \draw[arr] (tx.south) -- (tx.south |- chan.north);
+  \draw[arr] (chan.north -| rx.south) -- (rx.south);
+  \draw[arr] (loop) -- (orc);
+\end{tikzpicture}
+\caption{System architecture. An agent never queries SUMO about other vehicles. It knows only its own state, what its sensor model lets through, and the V2V packets the channel delivers. Only the oracle sees ground truth.}
+\label{fig:arch}
+\end{figure}
+
+Figure~\ref{fig:arch} shows the architecture, which has three layers:
+\begin{itemize}
+  \item \textbf{SUMO} simulates the physical world.
+  \item \textbf{Python agents} implement each vehicle's intelligence.
+  \item \textbf{The experiment harness} runs matched trials and computes metrics.
+\end{itemize}
+The key principle is \emph{information hiding}: an agent never reads another vehicle's state from SUMO directly.
+
+\subsection{Simulation loop and control authority}
+SUMO advances in steps of $\Delta t = 50$\,ms. In each step the loop:
+\begin{enumerate}
+  \item reads one ground-truth snapshot of all vehicles;
+  \item delivers V2V packets that are due;
+  \item lets every agent sense, predict and decide \emph{from the same snapshot}, so that update order gives no vehicle an advantage;
+  \item applies the resulting speed commands;
+  \item queues new broadcasts;
+  \item logs metrics, then advances SUMO and collects collisions.
+\end{enumerate}
+
+\paragraph{Making collisions possible.}
+SUMO's default car-following model (Krau\ss~\cite{krauss1998}) and its junction logic are collision-free by construction. A baseline built on them would never crash, and the comparison would show nothing. We therefore disable all of SUMO's speed safety checks and its right-of-way handling for every vehicle (\texttt{speedMode 32}), and take over longitudinal control in Python. SUMO keeps only routing, lane geometry and collision detection, including inside junctions.
+
+Under normal conditions each vehicle follows the Intelligent Driver Model (IDM)~\cite{idm2000}, using only the vehicles in its own world model and capped at comfortable braking ($3\,\mathrm{m/s^2}$). Emergency braking comes exclusively from the safety system.
+
+\subsection{Sensing with occlusion}
+Each vehicle has a forward sensor (range 80\,m, field of view $120^\circ$) and a $360^\circ$ proximity sensor (10\,m). A target beyond 10\,m is detected only if at least one straight line from the ego's front bumper to a corner or the centre of the target's footprint avoids every obstacle. Obstacles are the building polygons and the footprints of all other vehicles, so a truck hides the cars in front of it. The geometry tests use Shapely. Optional Gaussian noise can be added to position and speed.
+
+\subsection{V2V channel and messages}
+Every vehicle broadcasts a BSM/CAM-like packet (Table~\ref{tab:packet}) at rate $f$ (default 10\,Hz), starting at a random phase so that transmissions are not synchronised. For each receiver within range $R$ (default 300\,m):
+\begin{itemize}
+  \item the packet is dropped with probability $p$ (Bernoulli loss);
+  \item an optional distance-dependent term or non-line-of-sight (NLOS) penalty can add to the loss;
+  \item otherwise the packet is queued for delivery at $t_{gen} + D + U(0, J)$, with base latency $D$ (default 20\,ms) and jitter $J$ (default 10\,ms).
+\end{itemize}
+The channel draws from its own random stream, so changing the loss settings never changes the traffic.
+
+\begin{table}[t]
+\centering\small
+\caption{V2V safety message fields (about 60 bytes when encoded).}
+\label{tab:packet}
+\begin{tabularx}{0.85\linewidth}{@{}lX@{}}
+\toprule
+Field & Purpose \\ \midrule
+\texttt{sender}, \texttt{seq} & identity; duplicate and loss accounting \\
+$t_{gen}$ & generation timestamp, used for extrapolation and age of information \\
+$x, y, \psi$ & position and heading \\
+$v, a$ & speed and longitudinal acceleration \\
+\texttt{braking}, \texttt{hard\_brake} & brake-light flags ($a<-0.5$ and $a<-4\,\mathrm{m/s^2}$), as used by EEBL \\
+length, width & vehicle footprint \\ \bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{World model and age of information}
+Each agent keeps a track table that holds, for every known vehicle, the newest observation from each source (sensor or V2V):
+\begin{itemize}
+  \item A sensor observation from the current step is used as is. Otherwise the freshest observation is extrapolated to the present with constant acceleration, with speed never allowed below zero.
+  \item The age of information $\Delta = t - t_{obs}$ is stored for each track.
+  \item Tracks older than $\Delta_{max} = 1$\,s are discarded.
+\end{itemize}
+This validity window turns out to set the network's staleness limit (\S\ref{sec:delay}).
+
+\subsection{Prediction and risk assessment}
+For the ego vehicle $e$ and every track $o$, both trajectories are predicted over a horizon $H = 5$\,s at 0.1\,s resolution. Each vehicle moves along its current heading with constant acceleration, stopping at zero speed:
+\begin{equation}
+  s(\tau) = v\,\tau' + \tfrac12 a\,\tau'^2, \qquad \tau' = \min\!\left(\tau,\; v/|a|\right) \text{ if } a<0 .
+\end{equation}
+Each footprint is covered by $n=\lceil L/W\rceil$ circles of radius $r$. The predicted gap between the footprints is
+\begin{equation}
+  d(\tau) = \min_{i,j}\left\| \mathbf c^{e}_i(\tau) - \mathbf c^{o}_j(\tau)\right\| - r_e - r_o ,
+\end{equation}
+from which we compute
+\begin{equation}
+  \mathrm{TTC} = \min\{\tau : d(\tau) < m\}, \qquad
+  a_{req} = \frac{v_e^2}{2\,\big(s_e(\mathrm{TTC}) - b\big)},
+\end{equation}
+with conflict margin $m = 0.5$\,m and stopping buffer $b = 1$\,m. A same-direction vehicle closing from behind is ignored, since braking cannot prevent a rear-end impact. Crossing traffic is always considered.
+
+\subsection{Decision and actuation}
+Each target is assigned the highest risk level whose trigger it meets (Table~\ref{tab:levels}). The vehicle acts on the worst level over all targets. Two mechanisms stabilise the result:
+\begin{itemize}
+  \item \textbf{Hysteresis:} a level is held for 0.5\,s after the risk drops, which prevents the brakes switching on and off.
+  \item \textbf{Response delay:} commands pass through a delay line of $T_r$ (default 0.3\,s, representing automatic braking) before reaching the brakes. Setting $T_r \geq 1$\,s models a human reacting to a warning.
+\end{itemize}
+The applied acceleration is the minimum of the IDM command and the delayed safety command, bounded by the vehicle's braking limit (car $8\,\mathrm{m/s^2}$, truck $6\,\mathrm{m/s^2}$).
+
+\begin{table}[t]
+\centering\small
+\caption{Risk levels and responses.}
+\label{tab:levels}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Level & Trigger (any) & Response & GUI colour\\ \midrule
+WARN & TTC $<4.0$\,s or $a_{req}>2\,\mathrm{m/s^2}$ & warning + gentle pre-brake ($2\,\mathrm{m/s^2}$) & yellow\\
+BRAKE & TTC $<2.5$\,s or $a_{req}>4\,\mathrm{m/s^2}$ & brake at $\max(4,\,1.2\,a_{req})$ & orange\\
+EMERGENCY & TTC $<1.5$\,s or $a_{req}>6\,\mathrm{m/s^2}$ & maximum braking & red\\ \bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{Implementation}
+%=====================================================================
+
+The system is about 1{,}500 lines of Python 3.13 (plus 140 lines of tests) built on SUMO~1.29. It uses \texttt{libsumo}, the in-process version of TraCI, which runs 3--5$\times$ faster than the socket interface. Geometry uses Shapely~2; analysis uses NumPy, pandas and Matplotlib. Table~\ref{tab:modules} maps the design onto the code.
+
+\begin{table}[h]
+\centering\small
+\caption{Code structure.}
+\label{tab:modules}
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Module & Responsibility \\ \midrule
+\texttt{v2v/sim.py} & simulation loop, SUMO start-up, control handover, collision capture \\
+\texttt{v2v/agent.py} & per-vehicle Sense--Exchange--Predict--Act; mode-dependent perception \\
+\texttt{v2v/sensing.py} & range, field of view and line-of-sight occlusion \\
+\texttt{v2v/comms.py} & packet format; broadcast channel (range, delay, jitter, loss, NLOS) \\
+\texttt{v2v/world.py} & track table, dead reckoning, age of information, expiry \\
+\texttt{v2v/predict.py} & constant-acceleration prediction; TTC, $d_{min}$, $a_{req}$; risk classification \\
+\texttt{v2v/policy.py} & hysteresis, actuation delay, braking levels; IDM driver \\
+\texttt{v2v/metrics.py} & oracle, encounters, lead and response times, false warnings, network statistics \\
+\texttt{v2v/scenarios.py} & network generation (\texttt{netconvert}), building polygons, vehicle spawning \\
+\texttt{v2v/gui.py} & live \texttt{sumo-gui} demo: vehicle labels, sensor cone, sight line, V2V pulses, status bar \\
+\texttt{experiments/} & parallel sweep runner (YAML $\rightarrow$ CSV); figures and summary tables \\ \bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Reproducibility.}
+Every trial derives four independent random streams from one seed: traffic, channel, sensor and radio phase. The four modes therefore start each seed from identical initial conditions, and trajectories differ only once agents react differently. That divergence is exactly the effect being measured.
+
+\paragraph{Testing.}
+Twelve automated tests cover dead reckoning, TTC for rear-end and crossing geometries, the rule for vehicles closing from behind, policy delay and hysteresis, track expiry, channel range, delay and loss statistics, occlusion by buildings and by vehicles, and an end-to-end SUMO check of the headline result. A complete sweep of 4{,}740 trials takes about nine minutes on a 12-core laptop.
+
+%=====================================================================
+\section{Experimental Methodology}
+\label{sec:method}
+%=====================================================================
+
+\subsection{Scenarios}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, scale=0.95]
+  % ---------- blind intersection ----------
+  \begin{scope}
+    \fill[gray!45] (-2.6,-2.6) rectangle (-0.55,-0.55);
+    \fill[gray!45] (0.55,-2.6) rectangle (2.6,-0.55);
+    \fill[gray!45] (-2.6,0.55) rectangle (-0.55,2.6);
+    \fill[gray!45] (0.55,0.55) rectangle (2.6,2.6);
+    \fill[gray!10] (-2.6,-0.3) rectangle (2.6,0.3);
+    \fill[gray!10] (-0.3,-2.6) rectangle (0.3,2.6);
+    \draw[dashed,gray] (-2.6,0)--(2.6,0); \draw[dashed,gray] (0,-2.6)--(0,2.6);
+    \fill[vtov] (-2.1,-0.22) rectangle (-1.65,-0.05);
+    \draw[-{Stealth},thick,vtov] (-1.6,-0.14)--(-1.0,-0.14);
+    \node[vtov,above] at (-1.9,0.05) {ego (priority)};
+    \fill[local] (0.05,-2.1) rectangle (0.22,-1.65);
+    \draw[-{Stealth},thick,local] (0.14,-1.6)--(0.14,-1.0);
+    \node[local,right,align=left] at (0.3,-1.95) {violator\\(ignores\\right of way)};
+    \draw[red,thick,dashed] (-1.65,-0.14)--(0.05,-1.65);
+    \node[red] at (-1.05,-1.05) {$\times$};
+    \draw[<->] (0.55,-0.42)--(0,-0.42); \node[below] at (0.3,-0.42) {$s$};
+    \node[font=\scriptsize\bfseries] at (0,-2.95) {(a) Blind intersection};
+  \end{scope}
+  % ---------- sudden braking ----------
+  \begin{scope}[xshift=4.0cm, yshift=-0.2cm]
+    \fill[gray!10] (0,-0.35) rectangle (9.6,0.35);
+    \draw[dashed,gray] (0,0)--(9.6,0);
+    \fill[local] (8.6,-0.15) rectangle (9.1,0.15);
+    \node[below,local,align=center] at (8.85,-0.35) {lead\\$-8\,\mathrm{m/s^2}$};
+    \fill[vtov!70] (7.1,-0.15) rectangle (7.6,0.15); \node[above] at (7.35,0.2) {car 2};
+    \fill[gray!70] (4.7,-0.22) rectangle (6.0,0.22); \node[above] at (5.35,0.25) {truck};
+    \fill[vtov] (3.1,-0.15) rectangle (3.6,0.15); \node[above] at (3.35,0.2) {car 4};
+    \fill[vtov] (1.5,-0.15) rectangle (2.0,0.15); \node[above] at (1.75,0.2) {car 5};
+    \draw[red,thick,dashed] (3.6,0)--(4.7,0.1); \node[red,below] at (4.15,-0.35) {view blocked};
+    \draw[oracle,thick,decorate,decoration={snake,amplitude=1pt,segment length=5pt},-{Stealth}]
+         (8.85,0.25) to[bend right=25] node[above,font=\scriptsize]{V2V hard-brake message} (3.35,0.55);
+    \draw[-{Stealth},thick] (0.2,-1.0)--(1.2,-1.0) node[right] {25\,m/s, headway $h$};
+    \node[font=\scriptsize\bfseries] at (4.8,-1.6) {(b) Sudden braking behind a truck};
+  \end{scope}
+\end{tikzpicture}
+\caption{Scenarios. (a) Buildings at setback $s$ hide the crossing violator until shortly before the junction. (b) The truck blocks car~4's view of the lead car, whose hard braking only V2V can relay directly.}
+\label{fig:scen}
+\end{figure}
+
+\paragraph{Blind intersection (IMA).}
+A priority road (west to east) crosses a minor road (south to north). Square buildings occupy all four corners, with their inner corners at distance $s$ from the junction centre. The ego vehicle and a violator travel at $13.9 \pm 1$\,m/s (50\,km/h) and are placed so that both reach the junction 12\,s after the start. The violator's arrival is offset by $U(-0.4, 0.4)$\,s. The violator ignores right of way and carries a radio, but has no safety system.
+
+\paragraph{Sudden braking (EEBL).}
+A five-vehicle platoon (car, car, truck, car, car) cruises at 25\,m/s (90\,km/h) with time headway $h \pm 0.15$\,s. At $t=5$\,s the lead car brakes at $8\,\mathrm{m/s^2}$. Cars~4 and~5 cannot see past the truck. The truck can brake at only $6\,\mathrm{m/s^2}$.
+
+\subsection{Information regimes}
+Every parameter point is run in four modes with the same 30 seeds:
+\begin{itemize}
+  \item \textbf{none}: IDM driving only, no safety system. This shows the scenario is genuinely dangerous.
+  \item \textbf{local}: the safety system using the on-board sensor only (the proposal's baseline).
+  \item \textbf{v2v}: sensor plus V2V messages (the proposed system).
+  \item \textbf{oracle}: perfect, instant knowledge of every vehicle (an upper bound).
+\end{itemize}
+
+\subsection{Metrics}
+The oracle runs the same predictor on ground truth. It is the reference that makes the metrics below objective.
+\begin{itemize}
+  \item \textbf{Collision rate}: share of trials with at least one collision, with a Wilson 95\,\% confidence interval.
+  \item \textbf{Encounter}: a vehicle pair whose oracle-predicted minimum gap falls below 5\,m.
+  \item \textbf{Warning lead time}: the \emph{true} TTC (from the oracle) at the moment an agent first warns about a target. Higher means earlier detection.
+  \item \textbf{Braking response time}: the time from hazard onset (oracle first reaches WARN) to safety braking actually reaching the wheels.
+  \item \textbf{False warning}: a warning onset with no oracle risk within $\pm1$\,s.
+  \item \textbf{Network}: packet delivery ratio (PDR) and mean AoI of the V2V tracks used for decisions.
+\end{itemize}
+
+\subsection{Parameter sweeps}
+Table~\ref{tab:sweeps} lists the six one-factor sweeps. All other parameters stay at their defaults. In total: 6 sweeps $\times$ 5--8 values $\times$ 4 modes $\times$ 30 seeds = 4{,}740 trials.
+
+\begin{table}[h]
+\centering\small
+\caption{Experiments. Each sweeps one parameter; every other parameter stays at its default.}
+\label{tab:sweeps}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Experiment & Swept parameter (values) & Fixed context\\ \midrule
+visibility & setback $s$: 4, 6, 8, 10, 15, 20, 30\,m & intersection \\
+loss & loss $p$: 0, .3, .5, .7, .8, .9, .95, .99 & intersection, $s=6$\,m \\
+delay & latency $D$: 0, .1, .25, .5, .75, 1.0, 1.5\,s & intersection, $s=6$\,m \\
+rate & broadcast rate $f$: 0.5, 1, 2, 5, 10, 20\,Hz & intersection, $s=6$\,m, $p=0.5$ \\
+platoon\_headway & headway $h$: 0.4, 0.5, 0.6, 0.8, 1.0\,s & platoon, $T_r=0.5$\,s \\
+platoon\_reaction & response delay $T_r$: 0.2--1.5\,s & platoon, $h=0.6$\,s \\ \bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{Results}
+\label{sec:results}
+%=====================================================================
+
+\subsection{Visibility: when does V2V matter?}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{visibility/visibility.png}
+\caption{Blind intersection, varying building setback. Shaded bands are 95\,\% confidence intervals (Wilson for rates, normal for means). The V2V and oracle curves coincide.}
+\label{fig:vis}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\caption{Visibility sweep (30 paired seeds per row). $p$ is the exact McNemar test on paired outcomes (local vs.\ V2V).}
+\label{tab:vis}
+\begin{tabular}{@{}r|cc|cc|cc|c@{}}
+\toprule
+ & \multicolumn{2}{c|}{Collision rate} & \multicolumn{2}{c|}{Lead time (s)} & \multicolumn{2}{c|}{Response (s)} & \\
+Setback $s$ (m) & local & V2V & local & V2V & local & V2V & McNemar $p$\\ \midrule
+4  & 0.87 & 0.00 & 0.53 & 3.90 & 3.69 & 0.30 & \PFOUR \\
+6  & 0.80 & 0.00 & 0.90 & 3.90 & 3.33 & 0.30 & \PSIX \\
+8  & 0.53 & 0.00 & 1.18 & 3.90 & 3.05 & 0.30 & \PEIGHT \\
+10 & 0.13 & 0.00 & 1.47 & 3.90 & 2.76 & 0.30 & \PTEN \\
+15 & 0.00 & 0.00 & 2.19 & 3.90 & 2.04 & 0.30 & -- \\
+20 & 0.00 & 0.00 & 2.91 & 3.90 & 1.31 & 0.30 & -- \\
+30 & 0.00 & 0.00 & 3.89 & 3.90 & 0.33 & 0.30 & -- \\ \bottomrule
+\end{tabular}
+\end{table}
+
+Figure~\ref{fig:vis} and Table~\ref{tab:vis} contain the central result.
+\begin{itemize}
+  \item \textbf{The scenario is dangerous:} without assistance, 90\,\% of trials end in a collision. The other 10\,\% are seeds where the arrival offset happens to separate the two vehicles.
+  \item \textbf{Local sensing fails when the junction is blind.} At $s \le 8$\,m the violator becomes visible only 0.5--1.2\,s before impact, which is less than the time needed to stop from 50\,km/h. Local sensing collides in 53--87\,\% of trials.
+  \item \textbf{V2V removes every collision.} Because V2V does not depend on line of sight, its lead time stays at 3.9\,s at every setback. That is the full warning threshold: V2V sees the hazard as soon as it enters the prediction horizon.
+  \item \textbf{V2V matches perfect information.} Its curves coincide with the oracle's. With an ideal channel, V2V recovers all the information that occlusion takes away.
+  \item \textbf{The gap closes as visibility improves.} From $s \ge 15$\,m local sensing also avoids every collision, and at $s = 30$\,m local and V2V lead times are equal (3.89 vs.\ 3.90\,s).
+\end{itemize}
+This is exactly the boundary the project set out to find: V2V adds safety precisely where the sensor's visible distance falls below the stopping distance.
+
+\subsection{Packet loss}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{loss/loss.png}
+\caption{Blind intersection ($s=6$\,m), varying packet loss probability.}
+\label{fig:loss}
+\end{figure}
+
+V2V is remarkably robust to loss (Fig.~\ref{fig:loss}). Collisions stay at zero up to $p = 0.8$, where only one packet in five arrives, and rise only after that (Table~\ref{tab:net}). The reason is redundancy. At 10\,Hz over a horizon of about 4\,s, the receiver needs just one surviving packet in each 1\,s validity window to keep the hazard tracked. Mean AoI grows from 0.08\,s to 0.35\,s at 80\,\% loss, and the warning lead time hardly changes (3.88\,s). At 95\,\% loss, gaps between surviving packets often exceed 1\,s; the track expires, lead time falls to 2.9\,s and 27\,\% of trials collide. Even at 99\,\% loss, V2V (70\,\%) still beats local sensing (80\,\%).
+
+\begin{table}[t]
+\centering\small
+\caption{V2V performance under channel impairments (blind intersection, $s = 6$\,m; local-only collision rate = 0.80 throughout).}
+\label{tab:net}
+\begin{tabular}{@{}lr|ccccc@{}}
+\toprule
+Sweep & Value & PDR & mean AoI (s) & Collision rate & Lead time (s) & Response (s)\\ \midrule
+\multirow{5}{*}{Loss $p$}
+ & 0.00 & \LPDRa & 0.075 & 0.00 & 3.90 & 0.30 \\
+ & 0.50 & \LPDRb & 0.167 & 0.00 & 3.90 & 0.30 \\
+ & 0.80 & \LPDRc & 0.348 & 0.00 & 3.88 & 0.32 \\
+ & 0.90 & \LPDRd & 0.426 & 0.10 & 3.49 & 0.71 \\
+ & 0.95 & \LPDRe & 0.482 & 0.27 & 2.93 & 1.29 \\
+ & 0.99 & \LPDRf & 0.519 & 0.70 & 1.60 & 2.61 \\ \midrule
+\multirow{4}{*}{Latency $D$ (s)}
+ & 0.10 & 1.00 & 0.175 & 0.00 & 3.90 & 0.30 \\
+ & 0.50 & 1.00 & 0.575 & 0.00 & 3.90 & 0.30 \\
+ & 0.75 & 1.00 & 0.825 & 0.00 & 3.90 & 0.30 \\
+ & 1.00 & 1.00 & $>1$ (expired) & 0.80 & 0.90 & 3.33 \\ \midrule
+\multirow{4}{*}{Rate $f$ (Hz), $p=0.5$}
+ & 0.5 & 0.49 & 0.515 & 0.30 & 2.42 & 1.81 \\
+ & 1   & 0.50 & 0.517 & 0.13 & 3.32 & 0.90 \\
+ & 2   & 0.50 & 0.440 & 0.00 & 3.85 & 0.36 \\
+ & 10  & 0.51 & 0.167 & 0.00 & 3.90 & 0.30 \\ \bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Latency: when does information become too stale?}
+\label{sec:delay}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{delay/delay.png}
+\caption{Blind intersection ($s=6$\,m), varying V2V latency. The sharp transition at 1\,s coincides with the track-validity window $\Delta_{max}$.}
+\label{fig:delay}
+\end{figure}
+
+Latency up to 0.75\,s causes \emph{no} degradation (Fig.~\ref{fig:delay}). Mean AoI rises one-for-one with latency ($\approx D + 75$\,ms), but constant-acceleration dead reckoning compensates fully, because the violator drives at constant speed. At $D = 1$\,s every packet arrives already older than the 1\,s validity window and is discarded. V2V then falls back to local-only performance (80\,\% collisions), producing a step change rather than a gradual decline.
+
+This is a real finding about design choices, not only about the network. \textbf{The usable staleness limit is set by the receiver's validity policy together with how predictable the hazard is.} A longer window would tolerate more latency for vehicles moving at constant speed, but would trust outdated information more for vehicles that are manoeuvring. We return to this in \S\ref{sec:disc}.
+
+\subsection{Broadcast rate}
+With 50\,\% loss, the effective update rate is half the broadcast rate (Table~\ref{tab:net}). At 2\,Hz or more the benefit is fully kept. At 1\,Hz (an effective 0.5\,Hz) the gaps between updates often exceed the 1\,s window, and 13\,\% of trials collide. At 0.5\,Hz the figure is 30\,\%. Higher rates mainly lower the AoI (0.52\,s $\rightarrow$ 0.10\,s from 1 to 20\,Hz), which gives no extra safety once the hazard is reliably tracked. In practice, 2--5\,Hz is enough for this scenario, and channel capacity at higher rates could go to other uses.
+
+\subsection{Sudden braking behind a truck}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{platoon_reaction/platoon_reaction.png}
+\caption{Sudden-braking platoon ($h = 0.6$\,s), varying the safety system's response delay.}
+\label{fig:plat}
+\end{figure}
+
+The platoon scenario gives a different and instructive result (Fig.~\ref{fig:plat}, Table~\ref{tab:plat}).
+\begin{itemize}
+  \item Without assistance, every trial ends in a chain collision.
+  \item All three equipped modes avoid every collision for response delays up to 1.2\,s and at every headway tested.
+  \item At 1.5\,s all three collide. That failure is physical, not informational: car~2 sees the lead directly and still cannot stop in time.
+\end{itemize}
+V2V does help. It warns earlier (lead time 4.46 vs.\ 4.02\,s at $T_r = 1.5$\,s) and consistently cuts the braking response by 0.1--0.45\,s (e.g.\ 0.96\,s $\rightarrow$ 0.52\,s at $h = 1.0$\,s). The car behind the truck reacts to the lead's hard-brake message instead of waiting for the truck itself to decelerate.
+
+That gain does not become fewer collisions, because the hazard is only \emph{partly} hidden. The truck's own deceleration is visible to car~4, and the safety system reacts to it quickly enough. V2V therefore gives a safety \emph{margin} here, not a decisive advantage. The contrast with the intersection is the main point: the value of V2V grows with how completely the hazard is hidden from on-board sensors.
+
+\begin{table}[t]
+\centering\small
+\caption{Sudden-braking platoon. Collision rate is 1.00 for \emph{none} and 0.00 for all equipped modes at every headway.}
+\label{tab:plat}
+\begin{tabular}{@{}r|cc|cc@{}}
+\toprule
+Headway $h$ (s) & Lead local & Lead V2V & Response local (s) & Response V2V (s) \\ \midrule
+0.4 & 4.08 & 4.17 & 0.76 & 0.54 \\
+0.6 & 4.27 & 4.33 & 0.78 & 0.53 \\
+0.8 & 4.08 & 4.21 & 0.96 & 0.54 \\
+1.0 & 4.10 & 4.33 & 0.96 & 0.52 \\ \bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{False warnings}
+The false-warning rate was 0.00 in every intersection condition and at most 0.01 in the platoon, so V2V did not cause unnecessary braking. This must be read with care. The oracle uses the same predictor as the agents, so a warning counts as false only when the agent's \emph{information} was wrong, not when the predictor's model was. Stale V2V data never produced a false alarm, because expired tracks are discarded instead of being extrapolated indefinitely.
+
+%=====================================================================
+\section{Discussion}
+\label{sec:disc}
+%=====================================================================
+
+\paragraph{When does network-assisted driving win?}
+\begin{itemize}
+  \item V2V's advantage is largest when the hazard is \emph{completely} hidden and the visible distance is shorter than the stopping distance, as at the blind intersection. There it turned a 53--87\,\% collision rate into zero.
+  \item When the hazard is partly observable, as in the platoon, V2V buys reaction time but not outright crash prevention.
+  \item When visibility is good, it adds little.
+\end{itemize}
+This supports the proposal's premise: the gain comes from the \emph{network} of things, not from any single thing seeing better.
+
+\paragraph{How do imperfections limit the benefit?}
+Within the 1\,s validity window, the system tolerated impairments far beyond what a real channel would normally show: 80\,\% loss, 0.75\,s latency and 2\,Hz broadcasting. The failure mode was not gradual degradation. It was a cliff: once the information arriving was older than the receiver was willing to trust, V2V fell back to local-only performance. The practical design lever is therefore the receiver's freshness policy, which should be adapted to how predictable the target is (for example, a short window for braking or turning vehicles and a longer one for vehicles cruising steadily).
+
+\paragraph{Threats to validity.}
+\begin{itemize}
+  \item The violator drives at constant speed and in a straight line, which flatters dead reckoning. A violator that brakes or turns would make latency and loss hurt more gradually and earlier.
+  \item The oracle shares the agents' predictor, so prediction-model errors are not counted as false warnings.
+  \item Thirty seeds per point give confidence intervals of about $\pm 0.11$ at a rate of zero; differences such as 0.13 vs.\ 0.00 at $s = 10$\,m are therefore not individually significant (Table~\ref{tab:vis}).
+\end{itemize}
+
+%=====================================================================
+\section{Limitations and Future Work}
+%=====================================================================
+\begin{itemize}
+  \item \textbf{Channel model.} Loss is independent (Bernoulli) and there is no medium-access contention. Using Veins/OMNeT++~\cite{veins2011}, or a bursty Gilbert--Elliott loss model, would capture congestion at high vehicle density and high broadcast rates.
+  \item \textbf{Prediction.} Constant-acceleration, straight-line prediction cannot anticipate turns. Path-aware prediction, using route intent carried in the packet, is the natural next step.
+  \item \textbf{Data association.} Sensor and V2V tracks are matched by their shared SUMO identifiers. A deployed system would have to associate them by position.
+  \item \textbf{Scale.} An urban-grid scenario with random traffic, and a varying share of vehicles carrying V2V (market penetration), would test the system with many simultaneous encounters.
+  \item \textbf{Cooperative perception.} Forwarding \emph{detected} objects (ETSI CPM~\cite{etsicpm}) would also protect against vehicles without radios.
+  \item \textbf{Security.} The system trusts every message. Spoofed or false messages are an open threat.
+\end{itemize}
+
+%=====================================================================
+\section{Conclusion}
+%=====================================================================
+We built and evaluated a decentralised V2V collision-avoidance system in which every vehicle independently runs a Sense--Exchange--Predict--Act loop over SUMO-simulated traffic. Comparing matched trials against an oracle reference showed three things:
+\begin{enumerate}
+  \item V2V eliminates collisions that on-board sensing cannot prevent at a blind intersection, matching the performance of perfect information.
+  \item The benefit is robust to heavy packet loss, high latency and low broadcast rates, until the information arriving is older than the receiver's validity window.
+  \item For partly visible hazards, V2V provides earlier braking rather than decisive crash prevention.
+\end{enumerate}
+The project therefore answers its two questions. Cooperation beats local sensing when hazards are hidden beyond stopping distance, and communication imperfections limit that benefit mainly through the \emph{age} of the information, not its delivery ratio.
+
+\bibliographystyle{IEEEtranN}
+\bibliography{refs}
+
+\appendix
+\section{Reproducing the Results}
+\begin{verbatim}
+pip install -r requirements.txt   # SUMO ships with eclipse-sumo
+python -m pytest -q tests         # 12 tests
+python -m experiments.run         # 4,740 trials, ~9 min
+python -m experiments.analyze     # figures + summary.md
+python demo.py                    # sumo-gui: local, then V2V
+\end{verbatim}
+
+\end{document}

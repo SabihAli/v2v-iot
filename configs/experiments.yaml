@@ -1,0 +1,32 @@
+# Each experiment sweeps ONE parameter; every point runs all modes with the same seeds.
+# Run:  python -m experiments.run            (all)   |   python -m experiments.run visibility loss
+seeds: 30
+modes: [none, local, v2v, oracle]
+
+experiments:
+  - name: visibility           # how blind must the junction be before V2V matters?
+    base: {scenario: {name: blind_intersection}}
+    sweep: {scenario.setback: [4, 6, 8, 10, 15, 20, 30]}
+
+  - name: loss                 # packet loss at a very blind junction
+    base: {scenario: {name: blind_intersection, setback: 6}}
+    sweep: {channel.loss: [0.0, 0.3, 0.5, 0.7, 0.8, 0.9, 0.95, 0.99]}
+
+  - name: delay                # latency: when is the information too stale?
+    base: {scenario: {name: blind_intersection, setback: 6}}
+    sweep: {channel.delay: [0.0, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5]}
+
+  - name: rate                 # broadcast frequency, with 50 % loss to make it bite
+    base: {scenario: {name: blind_intersection, setback: 6}, channel: {loss: 0.5}}
+    sweep: {channel.rate_hz: [0.5, 1, 2, 5, 10, 20]}
+
+  - name: platoon_headway      # sudden braking behind a truck
+    base:
+      scenario: {name: sudden_braking}
+      policy: {response_delay: 0.5}
+    sweep: {scenario.headway: [0.4, 0.5, 0.6, 0.8, 1.0]}
+
+  - name: platoon_reaction     # warning-only (human) vs automatic braking latency
+    base:
+      scenario: {name: sudden_braking, headway: 0.6}
+    sweep: {policy.response_delay: [0.2, 0.5, 0.8, 1.0, 1.2, 1.5]}

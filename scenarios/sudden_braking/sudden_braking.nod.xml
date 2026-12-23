@@ -1,0 +1,4 @@
+<nodes>
+  <node id="a" x="0" y="0" type="dead_end"/>
+  <node id="b" x="3000" y="0" type="dead_end"/>
+</nodes>

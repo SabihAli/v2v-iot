@@ -1,0 +1,6 @@
+<edges>
+  <edge id="w2c" from="w" to="c" priority="3" numLanes="1" speed="20.0"/>
+  <edge id="c2e" from="c" to="e" priority="3" numLanes="1" speed="20.0"/>
+  <edge id="s2c" from="s" to="c" priority="1" numLanes="1" speed="20.0"/>
+  <edge id="c2n" from="c" to="n" priority="1" numLanes="1" speed="20.0"/>
+</edges>

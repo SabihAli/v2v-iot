@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- generated on 2026-12-23T02:38:24.124219+05:00 by Eclipse SUMO netconvert 1.29.0
+<netconvertConfiguration xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/netconvertConfiguration.xsd">
+
+    <input>
+        <node-files value="C:\Users\sabih\OneDrive\Desktop\iot ass\iot\scenarios\blind_intersection\blind_intersection.nod.xml"/>
+        <edge-files value="C:\Users\sabih\OneDrive\Desktop\iot ass\iot\scenarios\blind_intersection\blind_intersection.edg.xml"/>
+    </input>
+
+    <output>
+        <output-file value="C:\Users\sabih\OneDrive\Desktop\iot ass\iot\scenarios\blind_intersection\blind_intersection.net.xml"/>
+    </output>
+
+    <processing>
+        <offset.disable-normalization value="true"/>
+    </processing>
+
+    <junctions>
+        <no-turnarounds value="true"/>
+        <junctions.corner-detail value="5"/>
+    </junctions>
+
+</netconvertConfiguration>
+-->
+
+<net version="1.20" junctionCornerDetail="5" limitTurnSpeed="5.50" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/net_file.xsd">
+
+    <location netOffset="0.00,0.00" convBoundary="-300.00,-300.00,300.00,300.00" origBoundary="-300.00,-300.00,300.00,300.00" projParameter="!"/>
+
+    <edge id=":c_0" function="internal">
+        <lane id=":c_0_0" index="0" speed="6.51" length="9.03" shape="1.60,-7.20 1.95,-4.75 3.00,-3.00 4.75,-1.95 7.20,-1.60"/>
+    </edge>
+    <edge id=":c_1" function="internal">
+        <lane id=":c_1_0" index="0" speed="20.00" length="11.20" shape="1.60,-7.20 1.60,4.00"/>
+    </edge>
+    <edge id=":c_2" function="internal">
+        <lane id=":c_2_0" index="0" speed="20.00" length="11.20" shape="-4.00,-1.60 7.20,-1.60"/>
+    </edge>
+    <edge id=":c_3" function="internal">
+        <lane id=":c_3_0" index="0" speed="6.51" length="9.03" shape="-4.00,-1.60 -1.55,-1.25 0.20,-0.20 1.25,1.55 1.60,4.00"/>
+    </edge>
+
+    <edge id="c2e" from="c" to="e" priority="3">
+        <lane id="c2e_0" index="0" speed="20.00" length="292.80" shape="7.20,-1.60 300.00,-1.60"/>
+    </edge>
+    <edge id="c2n" from="c" to="n" priority="1">
+        <lane id="c2n_0" index="0" speed="20.00" length="296.00" shape="1.60,4.00 1.60,300.00"/>
+    </edge>
+    <edge id="s2c" from="s" to="c" priority="1">
+        <lane id="s2c_0" index="0" speed="20.00" length="292.80" shape="1.60,-300.00 1.60,-7.20"/>
+    </edge>
+    <edge id="w2c" from="w" to="c" priority="3">
+        <lane id="w2c_0" index="0" speed="20.00" length="296.00" shape="-300.00,-1.60 -4.00,-1.60"/>
+    </edge>
+
+    <junction id="c" type="priority" x="0.00" y="0.00" incLanes="s2c_0 w2c_0" intLanes=":c_0_0 :c_1_0 :c_2_0 :c_3_0" shape="0.00,4.00 3.20,4.00 3.64,1.78 4.20,1.00 4.98,0.44 5.98,0.11 7.20,0.00 7.20,-3.20 4.98,-3.64 4.20,-4.20 3.64,-4.98 3.31,-5.98 3.20,-7.20 0.00,-7.20 -0.44,-4.98 -1.00,-4.20 -1.78,-3.64 -2.78,-3.31 -4.00,-3.20 -4.00,0.00 -1.78,0.44 -1.00,1.00 -0.44,1.78 -0.11,2.78">
+        <request index="0" response="0100" foes="0100" cont="0"/>
+        <request index="1" response="1100" foes="1100" cont="0"/>
+        <request index="2" response="0000" foes="0011" cont="0"/>
+        <request index="3" response="0000" foes="0010" cont="0"/>
+    </junction>
+    <junction id="e" type="dead_end" x="300.00" y="0.00" incLanes="c2e_0" intLanes="" shape="300.00,-3.20 300.00,0.00"/>
+    <junction id="n" type="dead_end" x="0.00" y="300.00" incLanes="c2n_0" intLanes="" shape="3.20,300.00 0.00,300.00"/>
+    <junction id="s" type="dead_end" x="0.00" y="-300.00" incLanes="" intLanes="" shape="0.00,-300.00 3.20,-300.00"/>
+    <junction id="w" type="dead_end" x="-300.00" y="0.00" incLanes="" intLanes="" shape="-300.00,0.00 -300.00,-3.20"/>
+
+    <connection from="s2c" to="c2e" fromLane="0" toLane="0" via=":c_0_0" dir="r" state="m"/>
+    <connection from="s2c" to="c2n" fromLane="0" toLane="0" via=":c_1_0" dir="s" state="m"/>
+    <connection from="w2c" to="c2e" fromLane="0" toLane="0" via=":c_2_0" dir="s" state="M"/>
+    <connection from="w2c" to="c2n" fromLane="0" toLane="0" via=":c_3_0" dir="l" state="M"/>
+
+    <connection from=":c_0" to="c2e" fromLane="0" toLane="0" dir="r" state="M"/>
+    <connection from=":c_1" to="c2n" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":c_2" to="c2e" fromLane="0" toLane="0" dir="s" state="M"/>
+    <connection from=":c_3" to="c2n" fromLane="0" toLane="0" dir="l" state="M"/>
+
+</net>
